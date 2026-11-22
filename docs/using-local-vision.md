@@ -1,0 +1,206 @@
+# Using local-vision (agent guide)
+
+You have two vision tools, served by the `local-vision` MCP server
+(a local binary that opencode spawns on demand — `~/.bun/bin/
+local-vision-mcp --stdio`, or an HTTP daemon at `http://localhost:8084/mcp`
+depending on how your machine registered it; either way the tools are
+identical). They let you **see** images and screenshots through a local LM
+Studio vision model — use them whenever an image matters and you can't read
+it yourself.
+
+- `describe_image` — ask a question about an image, get text back.
+- `find_click_target` — locate a UI element in a screenshot, get **click-ready
+  coordinates**.
+
+## What this server can and cannot do
+
+**These tools are eyes only.** They take an image file and return text or
+coordinates. They cannot navigate, screenshot, click, or interact with
+anything — all of that is done by the **browse MCP** (`tools.browse.*`),
+which drives your real Chrome browser. The two servers work as a pair:
+
+```mermaid
+flowchart LR
+    B["browse: screenshot to file"] -- image_path --> V["local-vision: find_click_target"]
+    V -- "{x, y}" --> C["browse: click"]
+    C --> D["browse: verify"]
+```
+
+If you don't have the browse MCP available, you can still use these tools on
+any image file you can put on disk — but there is nothing here that opens
+pages on its own.
+
+## When to use them (with browse MCP)
+
+- A page renders information as an image, canvas, chart, or photo.
+- A browse MCP `screenshot` came back as an image content block you can't
+  view, and the DOM doesn't tell you what it *looks like*.
+- UI elements are invisible to browse's `snapshot` (no role, no name, no ref
+  — e.g. divs/spans styled to look like buttons) so coordinates are the only
+  way to click them.
+- You need to verify what a page *looks like* (not just its DOM state).
+
+Don't use them when browse's `snapshot` already gives you a ref — clicking by
+ref is cheaper and exact. Vision is the fallback for the visually-only world.
+
+## Golden rule: pass files, not base64
+
+Both tools accept `image` (base64/data URL) and `image_path` (local file).
+**Always prefer `image_path`**: the server reads the file itself, so
+megabytes never pass through your context, and the server learns the image's
+true dimensions (needed for coordinate calibration).
+
+With browse MCP: screenshot **to a path**, never inline:
+
+```
+screenshot({ tab, format: "jpeg", quality: 90, scale: "css", path: "…/shot.jpg" })
+```
+
+then `image_path: "…/shot.jpg"`.
+
+## The vision→click recipe (with browse MCP, verified)
+
+Every step except 4 happens in browse MCP; only step 4 is a call to
+local-vision:
+
+```
+1. browse:  navigate({ url, allowedOrigins: ["http://localhost:8084", …] })
+2. browse:  emulate({ tab, viewport: { width: 1280, height: 800, deviceScaleFactor: 2 } })
+3. browse:  screenshot({ tab, format: "jpeg", quality: 90, scale: "css", path: SHOT })
+4. vision:  find_click_target({ image_path: SHOT, target: "…",
+                                 viewport_width: 1280, viewport_height: 800 })
+5. browse:  click({ tab, x: result.x, y: result.y })
+6. browse:  verify: eval DOM state or wait_for text — never assume the click landed
+```
+
+`find_click_target` returns JSON:
+
+```json
+{"x": 63, "y": 322, "found": true, "description": "…",
+ "model_x": 50, "model_y": 412}
+```
+
+- `x`, `y` — calibrated **viewport CSS pixels**: pass them straight to browse
+  `click({x, y})`. No scaling on your side.
+- `model_x/model_y` — the raw model coordinates (debugging only).
+- `found: false` → the model could not see the target. Read `description`,
+  adjust the target wording, or re-screenshot (maybe a menu must be opened
+  first — this tool only sees what is visible *right now*).
+
+## Hints
+
+**Screenshots (browse MCP)**
+- `deviceScaleFactor: 2` is not optional: at dpr 1 browse saves screenshots
+  at **0.5x resolution** and small text becomes unreadable to the model.
+  With dpr 2, `scale: "css"` files come out at full viewport resolution.
+- Pin the viewport with browse's `emulate` before screenshotting so
+  coordinates stay deterministic across retries.
+- `format: "jpeg", quality: 90` keeps files small; PNG only if you need
+  pixel-perfect edges or browse's `labels: true` (PNG-only).
+
+**Targets**
+- Describe targets like a human would: "the hamburger menu button (three
+  stacked horizontal lines) in the top-left corner" beats "menu".
+- High-contrast, sizeable targets (icons, big buttons) ground almost
+  perfectly. Small low-contrast text in dark sidebars is the model's weak
+  spot — if the first click misses, re-screenshot (state may have changed),
+  re-ask with a more specific target, or open the containing UI first.
+**Multi-step UI (via browse MCP)**
+- Open the container (menu, dropdown) with browse **before** asking for the
+  item inside it — the tool only grounds what is visible *right now*.
+- If state changed after a browse click, take a **fresh** browse screenshot
+  before the next `find_click_target`.
+
+**Clipping to zoom (two-stage refinement)**
+For a target the model keeps missing: screenshot a `clip` around the area,
+then pass `origin_x`/`origin_y` (the clip's viewport top-left) plus
+`viewport_width/height` = the clip size. Returned x/y are back in full
+viewport coordinates. With dpr 2, clips save at full resolution, so this is a
+real zoom.
+
+**Verification (browse MCP)**
+- browse's `eval` runs in an isolated world: page JS globals
+  (`window.foo`) are invisible to it. Verify via DOM: classes, textContent,
+  element visibility.
+- browse's `screenshot_diff` tells you whether a click actually changed the
+  page.
+- The vision model can hallucinate. For anything consequential, cross-check
+  with browse's `eval` on the DOM — reading text from a screenshot should be
+  verified against the source when the page is also in your snapshot.
+
+**Latency / errors**
+- Expect 3–30 s per call (local 35B model; stats are appended to every reply:
+  tokens, tok/s, time-to-first-token).
+- `Error: LM Studio … no message output` → the model burned its token budget
+  on reasoning; don't set `max_output_tokens` unless you must, and keep it
+  ≥ 1024.
+- `image_path not found` → use an absolute path inside the approved temp
+  folder (`/private/var/folders/.../T/opencode/…`), the same place browse
+  saves screenshots.
+- If the MCP shows "failed/ECONNREFUSED", the HTTP daemon isn't running:
+  start `local-vision-mcp` (it lives in `~/.bun/bin`), then reconnect.
+  (If your machine uses the stdio registration, opencode spawns it
+  automatically — this error means the binary or LM Studio is missing
+  instead.)
+
+**Reading pages (OCR-ish)**
+`describe_image` with a question like "read the top story and summarize it"
+works well at full resolution, including small grey subtext. It is genuinely
+reading pixels — verify critical details against the DOM when the page is
+also in your snapshot.
+
+**No MCP registration? Use the CLI**
+The binary has `describe` / `find` subcommands using the same handlers (exit
+codes: 0 ok, 1 model error, 2 bad args):
+
+```
+local-vision-mcp describe shot.jpg "what is in this image?"
+local-vision-mcp find shot.jpg "the hamburger menu button"
+```
+
+**Verifying the pipeline after a model swap**
+Run `local-vision-mcp serve` and open `http://localhost:8084/` — the page
+embedded in the binary is a self-documenting smoke test with three
+a11y-invisible targets (hamburger → "Purge cache" sidebar item → "Sign out"
+dropdown row). Run the vision→click recipe on each; the page's checklist
+turns green per hit. All three green = the whole stack (binary → LM Studio →
+calibration → click) is healthy.
+
+## Coordinate calibration (why the returned {x, y} can be trusted)
+
+The default model reports coordinates in an internal **1024x1024 frame**
+regardless of the actual image size — verified empirically:
+
+- hamburger, truth (33,28) in a 1280x800 shot → model said (27,34)
+  → ×1280/1024, ×800/1024 lands back on (33,28) ✓
+- "Purge cache", truth (120,330) → model said (50,412) → same transform ✓
+- 640x400 screenshots and 480x360 clips → identical transform ✓
+
+The server applies `real = model * frame / 1024` automatically
+(`LMSTUDIO_VISION_CANVAS`, default 1024, `0` disables).
+
+**If the vision model is swapped and clicks start missing**, recalibrate:
+1. screenshot a page and locate a known element via the DOM (browse `eval`)
+   for its true center; 2. ask `find_click_target` for the same element;
+   3. compute `canvas = model_coord * frame / true_coord` from the
+   disagreement; 4. set `LMSTUDIO_VISION_CANVAS` to that value (or `0` if
+   the new model reports true image pixels). Verify with the smoke-test
+   page above.
+
+## Quick reference
+
+| Need | Do |
+|---|---|
+| What's in this image? | `describe_image({ image_path, question })` |
+| Where do I click? | browse screenshot → `find_click_target({ image_path, target, viewport_width, viewport_height })` → browse `click({x, y})` |
+| Small/elusive target | browse `screenshot` with `clip` → same call + `origin_x/origin_y` |
+| UI item in a closed menu | browse-click its visible control first, re-screenshot |
+| Did my click work? | browse `eval` / `wait_for` / `screenshot_diff` |
+| MCP not registered? | `local-vision-mcp describe/find` CLI subcommands |
+| Model swapped, clicks miss? | recalibrate — see the calibration section |
+
+**This server never navigates or interacts with pages.** browse MCP drives
+the browser; local-vision only interprets pixels you hand it.
+
+Human-facing setup, build, and registration instructions: `README.md`.
+

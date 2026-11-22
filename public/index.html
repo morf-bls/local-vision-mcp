@@ -1,0 +1,202 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Nimbus Console</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { height: 100%; font-family: -apple-system, "Segoe UI", sans-serif; }
+  body { background: #f4f6fb; color: #1c2333; overflow: hidden; }
+
+  /* ---------- top bar (visual only, no roles/labels anywhere) ---------- */
+  .topbar {
+    height: 56px; background: #1f2a44; display: flex; align-items: center;
+    padding: 0 16px; gap: 24px; user-select: none;
+  }
+  .burger { width: 34px; height: 30px; cursor: pointer; position: relative; }
+  .burger span {
+    position: absolute; left: 4px; width: 26px; height: 3px;
+    background: #e8ecf5; border-radius: 2px;
+  }
+  .burger span:nth-child(1) { top: 6px; }
+  .burger span:nth-child(2) { top: 14px; }
+  .burger span:nth-child(3) { top: 22px; }
+  .brand { color: #e8ecf5; font-size: 17px; font-weight: 600; letter-spacing: .5px; }
+
+  .menuzone { margin-left: auto; position: relative; }
+  .menuword {
+    color: #c4cde0; font-size: 14px; padding: 6px 10px; cursor: pointer;
+    display: inline-block;
+  }
+  .dropcard {
+    position: absolute; top: 34px; right: 0; background: #fff;
+    border: 1px solid #d7dced; border-radius: 8px; box-shadow: 0 8px 24px rgba(20,30,60,.18);
+    min-width: 180px; display: none; z-index: 40;
+  }
+  .dropcard .row { padding: 10px 14px; font-size: 14px; color: #2a3350; cursor: pointer; }
+  .dropcard .row:hover { background: #eef1fb; }
+  .dropcard .subhead { padding: 6px 14px 2px; font-size: 11px; color: #8a93ad; }
+  .menuzone.open .dropcard { display: block; }
+
+  /* ---------- hidden sidebar ---------- */
+  .sidebar {
+    position: fixed; top: 56px; left: 0; bottom: 0; width: 240px;
+    background: #243354; transform: translateX(-100%); transition: transform .18s ease;
+    z-index: 30; padding: 14px 0; user-select: none;
+  }
+  .sidebar.open { transform: translateX(0); }
+  .sidecap {
+    color: #7f8db1; font-size: 12px; text-transform: uppercase;
+    letter-spacing: 1px; padding: 16px 20px 8px;
+  }
+  .sideitem {
+    color: #ffffff; font-size: 18px; font-weight: 600;
+    padding: 16px 20px; cursor: pointer;
+    border-left: 4px solid transparent;
+  }
+  .sideitem:hover { background: #31406b; border-left-color: #6c8cff; }
+  .sideitem.danger { color: #ff9d9d; }
+
+  /* ---------- content ---------- */
+  .content { padding: 28px 32px; max-width: 960px; }
+  .intro {
+    background: #fff; border: 1px solid #e1e5f0; border-radius: 10px;
+    padding: 20px 24px; margin-bottom: 16px;
+  }
+  .intro h1 { font-size: 20px; color: #23345e; margin-bottom: 4px; }
+  .intro .sub { font-size: 13px; color: #78829d; margin-bottom: 14px; }
+  .intro ol { margin: 0 0 12px 18px; font-size: 13px; color: #2a3350; line-height: 1.7; }
+  .intro code {
+    background: #eef1fb; border-radius: 4px; padding: 1px 5px;
+    font-size: 12px; color: #23345e;
+  }
+  .targets { display: flex; gap: 10px; flex-wrap: wrap; }
+  .tcard {
+    border: 1px solid #dfe4f0; border-radius: 8px; padding: 10px 14px;
+    font-size: 13px; color: #2a3350; background: #fff; min-width: 200px;
+  }
+  .tcard .dot {
+    display: inline-block; width: 10px; height: 10px; border-radius: 50%;
+    background: #c3c9d9; margin-right: 8px; vertical-align: middle;
+    transition: background .2s;
+  }
+  .tcard.hit { border-color: #2f8f5b; background: #f2fbf5; }
+  .tcard.hit .dot { background: #2f8f5b; }
+  .tcard .ok { color: #2f8f5b; font-weight: 600; margin-left: 6px; display: none; }
+  .tcard.hit .ok { display: inline; }
+
+  /* ---------- success banner ---------- */
+  #banner {
+    position: fixed; top: 68px; left: 50%; transform: translateX(-50%) translateY(-16px);
+    background: #12492c; color: #d7f5e3; font-size: 14px;
+    padding: 10px 18px; border-radius: 8px; opacity: 0;
+    transition: opacity .2s, transform .2s; pointer-events: none; z-index: 60;
+  }
+  #banner.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+</style>
+</head>
+<body>
+  <!-- no roles, no aria labels, no <button>: controls exist only visually -->
+  <div class="topbar">
+    <div class="burger" data-act="toggle-sidebar"><span></span><span></span><span></span></div>
+    <div class="brand">local-vision-mcp — Vision Test Page</div>
+    <div class="menuzone" data-act="toggle-menu">
+      <div class="menuword">Account</div>
+      <div class="dropcard">
+        <div class="subhead">Signed in as ops@nimbus</div>
+        <div class="row" data-act="profile">Profile</div>
+        <div class="row" data-act="billing">Billing</div>
+        <div class="row" data-act="signout">Sign out</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="sidebar" data-act="sidebar-root">
+    <div class="sidecap">Workspace</div>
+    <div class="sideitem" data-act="dashboard">Dashboard</div>
+    <div class="sideitem" data-act="reports">Reports</div>
+    <div class="sideitem" data-act="team">Team</div>
+    <div class="sidecap">Danger zone</div>
+    <div class="sideitem danger" data-act="purge">Purge cache</div>
+  </div>
+
+  <div class="content">
+    <div class="intro">
+      <h1>Vision loop test page</h1>
+      <div class="sub">
+        Every control on this page is deliberately invisible to accessibility
+        snapshots (no roles, no labels) — vision coordinates are the only way
+        to click them. Use this page to verify the local-vision pipeline.
+      </div>
+      <ol>
+        <li>Pin the viewport: <code>emulate 1280x800 @ deviceScaleFactor 2</code></li>
+        <li>Screenshot to a file at CSS scale (full resolution)</li>
+        <li>Call the <code>find_click_target</code> MCP tool with the
+            screenshot path + viewport size</li>
+        <li><code>click</code> the returned <code>{x, y}</code></li>
+        <li>Watch the checklist below — a green dot means that target was hit</li>
+      </ol>
+      <div class="targets">
+        <div class="tcard" data-test="sidebar"><span class="dot"></span>Hamburger — top-left<span class="ok">hit</span></div>
+        <div class="tcard" data-test="purge"><span class="dot"></span>"Purge cache" — sidebar, danger zone<span class="ok">hit</span></div>
+        <div class="tcard" data-test="signout"><span class="dot"></span>"Sign out" — Account dropdown<span class="ok">hit</span></div>
+      </div>
+    </div>
+  </div>
+
+  <div id="banner"></div>
+
+<script>
+  // Deliberately no focusable/semantic elements: everything is pointer-only.
+  const banner = document.getElementById('banner');
+  let timer = null;
+  function announce(msg) {
+    banner.textContent = 'Clicked: ' + msg;
+    banner.classList.add('show');
+    clearTimeout(timer);
+    timer = setTimeout(() => banner.classList.remove('show'), 2500);
+    window.__lastAction = msg;  // for verification via eval
+  }
+
+  // The target checklist: each card lights up when its act is clicked,
+  // so the page itself reports whether the vision loop succeeded.
+  const TEST_FOR_ACT = {
+    'toggle-sidebar': 'sidebar',
+    'purge': 'purge',
+    'signout': 'signout',
+  };
+  function markHit(act) {
+    const card = document.querySelector(`[data-test="${TEST_FOR_ACT[act]}"]`);
+    if (card) card.classList.add('hit');
+  }
+
+  const sidebar = document.querySelector('[data-act="sidebar-root"]');
+  const menuzone = document.querySelector('.menuzone');
+
+  document.addEventListener('click', (e) => {
+    const el = e.target.closest('[data-act]');
+    if (!el) return;
+    const act = el.getAttribute('data-act');
+    if (act === 'toggle-sidebar') {
+      sidebar.classList.toggle('open');
+      announce(sidebar.classList.contains('open') ? 'sidebar opened' : 'sidebar closed');
+      markHit(act);
+    } else if (act === 'toggle-menu') {
+      menuzone.classList.toggle('open');
+      announce(menuzone.classList.contains('open') ? 'account menu opened' : 'account menu closed');
+    } else if (act === 'sidebar-root') {
+      // click on the panel itself: ignore
+    } else {
+      announce(act);
+      markHit(act);
+    }
+  });
+
+  // closing the dropdown when clicking elsewhere
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest('.menuzone')) menuzone.classList.remove('open');
+  });
+</script>
+</body>
+</html>

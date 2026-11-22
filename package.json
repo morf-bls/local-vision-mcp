@@ -1,0 +1,18 @@
+{
+  "name": "local-vision-mcp",
+  "module": "src/index.ts",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "typecheck": "bun check",
+    "start": "bun run src/index.ts serve",
+    "build": "bun build --compile src/index.ts --outfile ~/.bun/bin/local-vision-mcp",
+    "test": "bun test"
+  },
+  "devDependencies": {
+    "@types/bun": "latest"
+  },
+  "peerDependencies": {
+    "typescript": "^7"
+  }
+}
