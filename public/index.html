@@ -86,6 +86,12 @@
   .tcard .ok { color: #2f8f5b; font-weight: 600; margin-left: 6px; display: none; }
   .tcard.hit .ok { display: inline; }
 
+  .calcard {
+    border: 2px dashed #b9c2d8; border-radius: 8px; padding: 14px 18px;
+    font-size: 15px; font-weight: 700; letter-spacing: .5px;
+    color: #23345e; background: #fff; min-width: 170px; text-align: center;
+  }
+
   /* ---------- success banner ---------- */
   #banner {
     position: fixed; top: 68px; left: 50%; transform: translateX(-50%) translateY(-16px);
@@ -142,10 +148,19 @@
         <div class="tcard" data-test="purge"><span class="dot"></span>"Purge cache" — sidebar, danger zone<span class="ok">hit</span></div>
         <div class="tcard" data-test="signout"><span class="dot"></span>"Sign out" — Account dropdown<span class="ok">hit</span></div>
       </div>
+      <!-- Unique labels so calibration cannot confuse these with real controls. -->
+      <div class="targets" style="margin-top: 10px">
+        <div class="calcard" data-cal="alpha">CAL-ALPHA</div>
+        <div class="calcard" data-cal="beta">CAL-BETA</div>
+        <div class="calcard" data-cal="gamma">CAL-GAMMA</div>
+      </div>
     </div>
   </div>
 
   <div id="banner"></div>
+  <!-- Machine-readable ground truth for calibrate_model; readable from the
+       browse MCP isolated world without eval world:main. -->
+  <script type="application/json" id="vision-targets"></script>
 
 <script>
   // Deliberately no focusable/semantic elements: everything is pointer-only.
@@ -173,6 +188,41 @@
 
   const sidebar = document.querySelector('[data-act="sidebar-root"]');
   const menuzone = document.querySelector('.menuzone');
+
+  // Calibration mode: kept as a flag for bookmarks/documentation. The CAL-*
+  // cards are always visible; opening the sidebar would cover CAL-ALPHA.
+  if (new URLSearchParams(location.search).has('calibrate')) {
+    document.documentElement.dataset.calibrate = '1';
+  }
+
+  function centerOf(selector) {
+    const el = document.querySelector(selector);
+    if (!el) return { x: 0, y: 0 };
+    const r = el.getBoundingClientRect();
+    return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) };
+  }
+
+  // Ground truth for calibrate_model. Coordinates are viewport CSS pixels.
+  // These uniquely labelled boxes cannot be confused with real page controls.
+  window.__visionTargets = () => [
+    {
+      name: 'cal-alpha',
+      description: 'the large dashed card labelled "CAL-ALPHA"',
+      ...centerOf('[data-cal="alpha"]'),
+    },
+    {
+      name: 'cal-beta',
+      description: 'the large dashed card labelled "CAL-BETA"',
+      ...centerOf('[data-cal="beta"]'),
+    },
+    {
+      name: 'cal-gamma',
+      description: 'the large dashed card labelled "CAL-GAMMA"',
+      ...centerOf('[data-cal="gamma"]'),
+    },
+  ];
+  document.getElementById('vision-targets').textContent =
+    JSON.stringify(window.__visionTargets());
 
   document.addEventListener('click', (e) => {
     const el = e.target.closest('[data-act]');

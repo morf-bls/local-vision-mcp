@@ -2,12 +2,11 @@
  * LM Studio REST API client.
  * Uses the native REST endpoint POST /api/v1/chat with the `input` array
  * format (text + image data_url items), confirmed from LM Studio docs.
+ *
+ * Endpoint, model and optional token come from local-vision.json (see
+ * ./config.ts), read per request so a settings fix needs no restart.
  */
-
-const BASE_URL = process.env.LMSTUDIO_BASE_URL ?? "http://localhost:1234";
-export const MODEL =
-  process.env.LMSTUDIO_MODEL ?? "lmstudio-community/ornith-1.0-35b-mlx";
-const TOKEN = process.env.LMSTUDIO_API_TOKEN;
+import { loadConfig, type VisionConfig } from "./config";
 
 export interface ChatInputItem {
   type: "text" | "image";
@@ -20,13 +19,17 @@ export interface ChatResult {
   stats: Record<string, unknown>;
 }
 
-async function post<T>(path: string, body: unknown): Promise<T> {
+async function post<T>(
+  path: string,
+  body: unknown,
+  config: VisionConfig,
+): Promise<T> {
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
   };
-  if (TOKEN) headers.Authorization = `Bearer ${TOKEN}`;
+  if (config.apiToken) headers.Authorization = `Bearer ${config.apiToken}`;
 
-  const res = await fetch(`${BASE_URL}${path}`, {
+  const res = await fetch(`${config.baseUrl}${path}`, {
     method: "POST",
     headers,
     body: JSON.stringify(body),
@@ -69,8 +72,9 @@ export async function chat(
     reasoning?: "off" | "low" | "medium" | "high" | "on";
   } = {},
 ): Promise<ChatResult> {
+  const config = loadConfig();
   const body: Record<string, unknown> = {
-    model: opts.model ?? MODEL,
+    model: opts.model ?? config.model,
     input,
     temperature: opts.temperature ?? 0,
     store: false,
@@ -79,7 +83,7 @@ export async function chat(
   if (opts.maxOutputTokens) body.max_output_tokens = opts.maxOutputTokens;
   if (opts.reasoning) body.reasoning = opts.reasoning;
 
-  const data = await post<ChatApiResponse>("/api/v1/chat", body);
+  const data = await post<ChatApiResponse>("/api/v1/chat", body, config);
 
   const message = (data.output ?? []).find((o) => o.type === "message");
   if (!message) {
@@ -96,8 +100,11 @@ interface ModelsApiResponse {
 }
 
 export async function listModels(): Promise<string[]> {
-  const res = await fetch(`${BASE_URL}/api/v1/models`, {
-    headers: TOKEN ? { Authorization: `Bearer ${TOKEN}` } : {},
+  const config = loadConfig();
+  const res = await fetch(`${config.baseUrl}/api/v1/models`, {
+    headers: config.apiToken
+      ? { Authorization: `Bearer ${config.apiToken}` }
+      : {},
   });
   if (!res.ok) throw new Error(`LM Studio /api/v1/models -> ${res.status}`);
   const data = (await res.json()) as ModelsApiResponse;

@@ -16,8 +16,9 @@
  * so the standalone binary has no runtime file dependencies.
  */
 import { handleRpc, PROTOCOL_VERSION } from "./mcp";
-import { tools, describeImage, findClickTarget } from "./tools";
-import { listModels, MODEL } from "./lmstudio";
+import { tools, describeImage, findClickTarget, calibrateActiveModel } from "./tools";
+import { loadConfig, configPath } from "./config";
+import { listModels } from "./lmstudio";
 import indexHtml from "../public/index.html" with { type: "text" };
 
 const PAGE = String(indexHtml);
@@ -31,6 +32,7 @@ Usage:
   local-vision-mcp --stdio            MCP over stdin/stdout (for MCP clients that spawn on demand)
   local-vision-mcp describe <img> [q] Ask the vision model about an image (file path or data URL)
   local-vision-mcp find <img> <t>     Locate a click target in a screenshot; prints JSON {x, y}
+  local-vision-mcp calibrate          Calibrate the active model using bundled reference images
   local-vision-mcp --help             Show this help
   local-vision-mcp --version          Show version
 
@@ -39,12 +41,17 @@ Routes (serve mode):
   http://localhost:8084/healthz  liveness check
   http://localhost:8084/mcp      MCP over Streamable HTTP
 
+Settings:
+  local-vision.json         next to the binary (or the current folder when
+                            run from source). Named model profiles plus the
+                            active one:
+                            {"active": "holo",
+                             "models": {"holo": {
+                               "base_url": "http://localhost:1234",
+                               "model": "google/gemma-3-4b"}}}
+
 Environment:
-  PORT                      HTTP port (default 8084; --port overrides)
-  LMSTUDIO_BASE_URL         LM Studio address (default http://localhost:1234)
-  LMSTUDIO_MODEL            vision model id
-  LMSTUDIO_API_TOKEN        optional bearer token
-  LMSTUDIO_VISION_CANVAS    coordinate calibration canvas (default 1024; 0 disables)`);
+  PORT                      HTTP port (default 8084; --port overrides)`);
   process.exit(code);
 }
 
@@ -95,9 +102,32 @@ if (argv.length === 0 || argv.includes("--help") || argv.includes("-h")) {
   usage(0);
 }
 
-if (argv[0] !== "serve" && argv[0] !== "describe" && argv[0] !== "find") {
+if (argv[0] !== "serve" && argv[0] !== "describe" && argv[0] !== "find" && argv[0] !== "calibrate") {
   console.error(`Unknown option: ${argv[0]}`);
   usage(1);
+}
+
+// ---- calibration against the bundled references -------------------------
+if (argv[0] === "calibrate") {
+  if (argv.length > 1) {
+    console.error("calibrate takes no options");
+    usage(2);
+  }
+  try {
+    const run = await calibrateActiveModel({ write: true });
+    console.log(JSON.stringify(run, null, 2));
+    if (!run.ok) process.exit(1);
+    console.log(
+      `\nCalibrated ${run.profile ? `profile "${run.profile}"` : "the active model"}` +
+        ` -> ${run.coordinates.space}` +
+        (run.coordinates.max ? ` (0..${run.coordinates.max})` : "") +
+        `; saved to ${run.configPath}`,
+    );
+    process.exit(0);
+  } catch (e) {
+    console.error(`Error: ${(e as Error).message}`);
+    process.exit(1);
+  }
 }
 
 // ---- manual-testing subcommands (same handlers as the MCP tools) ---------
@@ -156,7 +186,15 @@ const server = Bun.serve({
     }
 
     if (req.method === "GET" && url.pathname === "/healthz") {
-      return Response.json({ ok: true, model: MODEL });
+      try {
+        const { model, profile } = loadConfig();
+        return Response.json({ ok: true, model, profile });
+      } catch (e) {
+        return Response.json(
+          { ok: false, error: (e as Error).message },
+          { status: 503 },
+        );
+      }
     }
 
     if (url.pathname === "/mcp") {
@@ -204,17 +242,25 @@ const server = Bun.serve({
 console.log(`local-vision-mcp listening on http://localhost:${servePort}`);
 console.log(`  page:    http://localhost:${servePort}/`);
 console.log(`  mcp:     http://localhost:${servePort}/mcp`);
-console.log(`  model:   ${MODEL}`);
+console.log(`  config:  ${configPath()}`);
 
-// Report what LM Studio has loaded (non-fatal if unreachable).
+// Report the configured model and what LM Studio has loaded. Missing/invalid
+// settings or an unreachable LM Studio are non-fatal: tool calls explain the
+// problem to the calling model.
 try {
-  const models = await listModels();
-  console.log(`  lmstudio models: ${models.join(", ") || "(none listed)"}`);
-  if (models.length && !models.includes(MODEL)) {
-    console.log(`  note: configured model not in list; set LMSTUDIO_MODEL to override`);
+  const { model, profile } = loadConfig();
+  console.log(`  model:   ${model}${profile ? ` (profile: ${profile})` : ""}`);
+  try {
+    const models = await listModels();
+    console.log(`  lmstudio models: ${models.join(", ") || "(none listed)"}`);
+    if (models.length && !models.includes(model)) {
+      console.log(`  note: configured model not in list; update local-vision.json`);
+    }
+  } catch (e) {
+    console.log(`  note: could not reach LM Studio yet (${(e as Error).message})`);
   }
 } catch (e) {
-  console.log(`  note: could not reach LM Studio yet (${(e as Error).message})`);
+  console.log(`  settings: ${(e as Error).message}`);
 }
 
 export default server;

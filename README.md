@@ -12,8 +12,8 @@ coordinates ready for browse MCP's `click({x, y})`.
 - Self-documenting vision test page (embedded in the binary):
   `http://localhost:8084/` — see the smoke-test section below
 - Health check: `http://localhost:8084/healthz`
-- Vision backend: LM Studio (`http://localhost:1234`,
-  `lmstudio-community/ornith-1.0-35b-mlx` by default)
+- Vision backend: LM Studio, configured by `local-vision.json` next to the
+  binary (`base_url`, `model`, optional `api_token`)
 
 ## Tools
 
@@ -21,14 +21,19 @@ coordinates ready for browse MCP's `click({x, y})`.
 |---|---|---|
 | `describe_image` | `image` or `image_path`, `question?` | Vision model's text answer |
 | `find_click_target` | `image_path`, `target`, `viewport_width/height?`, `origin_x/y?` (for clips) | JSON `{x, y, found, description}` in viewport CSS px — feed straight to browse `click` |
+| `calibrate_model` | reference screenshot + viewport + known target centers | Detects the model's coordinate convention and writes it to `local-vision.json` |
+
+Detailed call schemas, calibration steps, and how to add/switch models:
+[`mcp-calls.md`](./mcp-calls.md).
 
 `image_path` is preferred for screenshots: the server reads the file itself,
 so megabytes of base64 never pass through the calling model's context.
 
-Coordinate calibration: this vision model reports coordinates in an internal
-1024x1024 frame regardless of image size; the server converts them to real
-viewport CSS pixels automatically (`LMSTUDIO_VISION_CANVAS=1024`, set `0` to
-disable).
+Coordinates are returned in the space the tool asks for: viewport CSS pixels
+when `viewport_width/height` are supplied, otherwise image pixels. If the
+configured model answers in a different convention (0–1000 grid, fixed canvas),
+run `local-vision-mcp calibrate` once; the conversion is then applied
+automatically and the calling agent never does coordinate math.
 
 ## Run
 
@@ -40,6 +45,7 @@ local-vision-mcp serve           # HTTP server: test page + /mcp endpoint
 local-vision-mcp serve --port 9   # override the port (default 8084, PORT env)
 local-vision-mcp --stdio         # MCP over stdin/stdout — opencode spawns it
                                    # on demand; exits when the session ends
+local-vision-mcp calibrate       # calibrate the active model (bundled references)
 local-vision-mcp --version
 
 # from source, same flags:
@@ -51,6 +57,87 @@ Build the standalone binary (Bun runtime embedded, no file deps):
 ```sh
 bun run build          # -> ~/.bun/bin/local-vision-mcp
 ```
+
+## Settings (`local-vision.json`)
+
+The server reads settings from `local-vision.json` **next to the binary**
+(when running from source, the current working directory):
+
+```json
+{
+  "active": "holo",
+  "models": {
+    "holo": {
+      "base_url": "http://localhost:1234",
+      "model": "mlx-community/Holo-3.1-4B-4bit",
+      "coordinates": { "space": "normalized", "max": 1000 }
+    },
+    "gemma": {
+      "base_url": "http://localhost:1234",
+      "model": "google/gemma-3-4b"
+    }
+  }
+}
+```
+
+| Key | Required | Meaning |
+|---|---|---|
+| `active` | yes | which named profile to use |
+| `models` | yes | map of profile name → backend settings |
+| `base_url` | per profile | LM Studio address |
+| `model` | per profile | vision model id loaded in LM Studio |
+| `api_token` | no | bearer token for LM Studio |
+| `coordinates` | no | that model's coordinate convention (default `{"space":"pixels"}`) |
+
+Only one model is expected to be loaded in LM Studio at a time. Switch by
+loading another model and changing `active`; no restart is needed (settings
+are read per call). Calibration is stored per profile.
+
+A flat single-model file is still accepted for compatibility:
+
+```json
+{ "base_url": "http://localhost:1234", "model": "google/gemma-3-4b" }
+```
+
+`coordinates.space` is one of:
+
+- `pixels` (default) — model reports viewport/image pixels.
+- `normalized` — model reports a `0..max` grid (default `max: 1000`).
+- `canvas` — model reports a fixed `0..max` square frame (default `max: 1024`).
+
+Do not hand-tune this unless you know the model; use `calibrate_model` below.
+
+If the file is missing or invalid, the server still starts: `/healthz`
+returns `503`, and tool calls reply with a `Settings not set` / `Settings
+invalid` error explaining where the file belongs. CLI `describe`/`find` print
+the error and exit `1`.
+
+`PORT` (8084) and `--port` remain environment/CLI options.
+
+### Calibrating a new model
+
+Grounding models often report coordinates in a different convention than
+viewport pixels (0–1000 grids and fixed canvases are common). Calibrate once
+per model:
+
+```sh
+local-vision-mcp calibrate
+```
+
+That uses two bundled reference images (1280×800 and 1920×1080), needs no
+server or browser, and writes the result into the active profile. It exits
+`0` on success and `1` if the model is inconsistent.
+
+The MCP tool `calibrate_model` accepts the same no-argument call. For a custom
+reference image, pass `image_path`, viewport size, and known `targets`; the
+built-in page at `http://localhost:8084/?calibrate=1` exposes the current
+targets as `#vision-targets`.
+
+Calibration fits `pixels` / `normalized` / `canvas` and writes `coordinates`
+into the **active profile** only when residuals are small at both reference
+sizes. If the model is inconsistent (e.g. Gemma: x and y scale differently),
+it writes nothing and reports that the model is unsuitable for click
+grounding. Calibrate again after switching `active` to a different model.
 
 ## Register with opencode
 
@@ -117,7 +204,7 @@ Run the vision→click instructions below against the three targets listed on
 the page (hamburger → "Purge cache" in the sidebar → "Sign out" in the Account
 dropdown). Each card in the page's checklist lights up green when its target
 is actually clicked — all three green means the whole stack (binary → LM
-Studio → calibration → click) is healthy. Ideal after a model swap or on a
+Studio → click) is healthy. Ideal after a model swap or on a
 new machine.
 
 ## Instructions for a calling model without vision
@@ -143,7 +230,7 @@ of clicking, call describe_image on the same screenshot with a question.
 ## Tests
 
 ```sh
-bun test          # 60 tests, ~350ms — fully hermetic (fake LM Studio, no browser)
+bun test          # 92 tests, ~600ms — fully hermetic (fake LM Studio, no browser)
 bun check         # typecheck
 ```
 
@@ -153,29 +240,37 @@ Run these after any code change. Coverage:
   dimension parsing, JSON extraction from model prose, the full JSON-RPC
   core (initialize, tools/list, tools/call, errors, batches, notifications)
 - `test/integration.test.ts` — the vision tools against a fake LM Studio:
-  prompt assembly, image/file loading, 1024-canvas coordinate calibration
-  (viewport, image-dims, and clip-origin variants), stats, and every error
-  path (no message output, unparsable replies, `found:false`, bad input)
+  settings loading, prompt assembly, image/file loading, coordinate
+  pass-through and configured conversions (viewport, image-dims, clip-origin),
+  `calibrate_model` fit + config write, stats, and every error path (no message
+  output, unparsable replies, `found:false`, bad input)
+- `test/config.test.ts` — `local-vision.json` loading/validation: missing
+  file, malformed JSON, missing keys, trailing-slash trim, optional token,
+  coordinates conventions, named profiles + `active`, and saving calibration
+  without losing other profiles/keys
+- `test/calibration.test.ts` — coordinate fitting: pixels / normalized 1000 /
+  canvas 1024 detection, inconsistent-model rejection, application math
 - `test/cli.test.ts` — the `describe`/`find` subcommands: argument
-  validation, exit codes (2 usage / 1 error / 0 ok), output correctness
+  validation, exit codes (2 usage / 1 error / 0 ok), output correctness,
+  missing settings
 - `test/entry.test.ts` — entry-point surface: bare invocation prints usage,
   `serve [--port N]`, `--version`, unknown-option rejection
 - `test/web.test.ts` — the served routes (`/`, `/healthz`, 404), the embedded
   test page's contents, MCP-over-HTTP
   semantics (405 GET, 406 missing accept, 400 parse error, initialize
-  headers, tools/call end-to-end), and the `--stdio` transport
+  headers, tools/call end-to-end), the `--stdio` transport, and the
+  missing-settings behavior (503 + tool error)
 
 No real LM Studio or browser is needed: `test/setup.ts` (bunfig preload)
-points `LMSTUDIO_BASE_URL` at per-file fake servers before any module
-loads — a lesson learned: module-level env reads happen at first import, so
-setting env in `beforeAll` is too late if another test file imported the
-module first.
+creates a temp `local-vision.json` and `chdir`s into it before any module
+loads. Settings are read lazily per call, so no import-order tricks are
+required.
 
-## Config (env)
+## Config
+Settings live in `local-vision.json` next to the binary (or in the current
+folder when run from source) — see the Settings section above. Only the HTTP
+port remains an environment variable:
+
 ```bash
 `PORT` (8084)
-`LMSTUDIO_BASE_URL` (http://localhost:1234)
-`LMSTUDIO_MODEL` (lmstudio-community/ornith-1.0-35b-mlx)
-`LMSTUDIO_API_TOKEN` (optional)
-`LMSTUDIO_VISION_CANVAS` (1024, 0 disables)
 ```

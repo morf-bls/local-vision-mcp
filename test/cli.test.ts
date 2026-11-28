@@ -4,10 +4,15 @@
  * LM Studio (no real model needed).
  */
 import { describe, expect, test, beforeAll, afterAll } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 const FAKE_PORT = 8924;
 const FAKE_URL = `http://localhost:${FAKE_PORT}`;
 const ENTRY = `${import.meta.dir}/../src/index.ts`;
+let CONFIG_DIR: string;
+let NO_CONFIG_DIR: string;
 
 const TINY_PNG = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
@@ -21,6 +26,13 @@ let chatReply: Array<{ type: string; content: string }> = [];
 beforeAll(async () => {
   FIXTURE = `${import.meta.dir}/fixtures/cli-tiny.png`;
   await Bun.write(FIXTURE, TINY_PNG);
+
+  CONFIG_DIR = mkdtempSync(join(tmpdir(), "local-vision-cli-"));
+  writeFileSync(
+    join(CONFIG_DIR, "local-vision.json"),
+    JSON.stringify({ base_url: FAKE_URL, model: "fake/model" }),
+  );
+  NO_CONFIG_DIR = mkdtempSync(join(tmpdir(), "local-vision-cli-empty-"));
 
   fakeServer = Bun.serve({
     port: FAKE_PORT,
@@ -38,6 +50,8 @@ beforeAll(async () => {
 
 afterAll(() => {
   fakeServer?.stop(true);
+  rmSync(CONFIG_DIR, { recursive: true, force: true });
+  rmSync(NO_CONFIG_DIR, { recursive: true, force: true });
 });
 
 interface CliResult {
@@ -46,13 +60,10 @@ interface CliResult {
   code: number;
 }
 
-async function runCli(args: string[]): Promise<CliResult> {
+async function runCli(args: string[], cwd = CONFIG_DIR): Promise<CliResult> {
   const proc = Bun.spawn(["bun", ENTRY, ...args], {
-    env: {
-      ...process.env,
-      LMSTUDIO_BASE_URL: FAKE_URL,
-      LMSTUDIO_MODEL: "fake/model",
-    },
+    cwd,
+    env: { ...process.env },
     stdout: "pipe",
     stderr: "pipe",
   });
@@ -90,6 +101,19 @@ describe("cli subcommand argument handling", () => {
     expect(r.code).toBe(1);
     expect(r.err).toContain("Error");
   });
+
+  test("missing local-vision.json: settings error, exit 1", async () => {
+    const r = await runCli(["describe", FIXTURE], NO_CONFIG_DIR);
+    expect(r.code).toBe(1);
+    expect(r.err).toContain("Settings not set");
+    expect(r.err).toContain("local-vision.json");
+  });
+
+  test("calibrate with missing local-vision.json: settings error, exit 1", async () => {
+    const r = await runCli(["calibrate"], NO_CONFIG_DIR);
+    expect(r.code).toBe(1);
+    expect(r.err).toContain("Settings not set");
+  });
 });
 
 describe("cli subcommands (fake LM Studio)", () => {
@@ -108,15 +132,13 @@ describe("cli subcommands (fake LM Studio)", () => {
     expect(r.out).toContain("inline handled");
   });
 
-  test("find prints calibrated JSON, exit 0", async () => {
+  test("find prints coordinate JSON, exit 0", async () => {
     chatReply = [{ type: "message", content: '{"x":27,"y":34,"found":true,"description":"burger"}' }];
     const r = await runCli(["find", FIXTURE, "the hamburger menu button"]);
     expect(r.code).toBe(0);
     const parsed = JSON.parse(r.out.split("\n")[0] ?? "{}");
-    expect(parsed).toHaveProperty("x");
-    expect(parsed).toHaveProperty("y");
-    expect(parsed.model_x).toBe(27);
-    expect(parsed.model_y).toBe(34);
+    expect(parsed.x).toBe(27);
+    expect(parsed.y).toBe(34);
   });
 
   test("find with found:false: exit 1 and not-found in output", async () => {

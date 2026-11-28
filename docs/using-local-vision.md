@@ -11,6 +11,8 @@ it yourself.
 - `describe_image` — ask a question about an image, get text back.
 - `find_click_target` — locate a UI element in a screenshot, get **click-ready
   coordinates**.
+- `calibrate_model` — one-time per model: fit its coordinate convention using
+  the built-in reference page.
 
 ## What this server can and cannot do
 
@@ -48,7 +50,7 @@ ref is cheaper and exact. Vision is the fallback for the visually-only world.
 Both tools accept `image` (base64/data URL) and `image_path` (local file).
 **Always prefer `image_path`**: the server reads the file itself, so
 megabytes never pass through your context, and the server learns the image's
-true dimensions (needed for coordinate calibration).
+true dimensions to tell the model what coordinate space to answer in.
 
 With browse MCP: screenshot **to a path**, never inline:
 
@@ -76,13 +78,12 @@ local-vision:
 `find_click_target` returns JSON:
 
 ```json
-{"x": 63, "y": 322, "found": true, "description": "…",
- "model_x": 50, "model_y": 412}
+{"x": 63, "y": 322, "found": true, "description": "…"}
 ```
 
-- `x`, `y` — calibrated **viewport CSS pixels**: pass them straight to browse
-  `click({x, y})`. No scaling on your side.
-- `model_x/model_y` — the raw model coordinates (debugging only).
+- `x`, `y` — **viewport CSS pixels when `viewport_width/height` are passed**
+  (otherwise image pixels): pass them straight to browse `click({x, y})`.
+  No scaling on your side, and the server does not apply hidden rescaling.
 - `found: false` → the model could not see the target. Read `description`,
   adjust the target wording, or re-screenshot (maybe a menu must be opened
   first — this tool only sees what is visible *right now*).
@@ -129,11 +130,17 @@ real zoom.
   verified against the source when the page is also in your snapshot.
 
 **Latency / errors**
-- Expect 3–30 s per call (local 35B model; stats are appended to every reply:
-  tokens, tok/s, time-to-first-token).
+- Expect seconds per call depending on the model and prompt (stats are
+  appended to every reply: total/reasoning tokens, tok/s, time-to-first-token).
+- Thinking models (e.g. Holo) add ~80–220 reasoning tokens per locate call.
+  LM Studio's native API may not expose an off switch; do **not** set a low
+  `max_output_tokens`, or the reply can be truncated before the JSON answer
+  (the tool reports "no message output" in that case).
+- `Error: Settings not set` / `Error: Settings invalid` → create or fix
+  `local-vision.json` next to the `local-vision-mcp` binary (`base_url`,
+  `model`, optional `api_token`).
 - `Error: LM Studio … no message output` → the model burned its token budget
-  on reasoning; don't set `max_output_tokens` unless you must, and keep it
-  ≥ 1024.
+  on reasoning; don't set `max_output_tokens` unless you must.
 - `image_path not found` → use an absolute path inside the approved temp
   folder (`/private/var/folders/.../T/opencode/…`), the same place browse
   saves screenshots.
@@ -164,28 +171,44 @@ embedded in the binary is a self-documenting smoke test with three
 a11y-invisible targets (hamburger → "Purge cache" sidebar item → "Sign out"
 dropdown row). Run the vision→click recipe on each; the page's checklist
 turns green per hit. All three green = the whole stack (binary → LM Studio →
-calibration → click) is healthy.
+click) is healthy.
 
-## Coordinate calibration (why the returned {x, y} can be trusted)
+## Coordinate space and calibration
 
-The default model reports coordinates in an internal **1024x1024 frame**
-regardless of the actual image size — verified empirically:
+`find_click_target` asks the model for coordinates in the units you supplied:
+viewport CSS pixels when `viewport_width/height` are given, otherwise the
+image's pixel dimensions. If the model natively answers in another convention
+(0–1000 grid, fixed canvas), the active profile carries the conversion:
 
-- hamburger, truth (33,28) in a 1280x800 shot → model said (27,34)
-  → ×1280/1024, ×800/1024 lands back on (33,28) ✓
-- "Purge cache", truth (120,330) → model said (50,412) → same transform ✓
-- 640x400 screenshots and 480x360 clips → identical transform ✓
+```json
+"active": "holo",
+"models": {
+  "holo": {
+    "base_url": "http://localhost:1234",
+    "model": "mlx-community/Holo-3.1-4B-4bit",
+    "coordinates": { "space": "normalized", "max": 1000 }
+  }
+}
+```
 
-The server applies `real = model * frame / 1024` automatically
-(`LMSTUDIO_VISION_CANVAS`, default 1024, `0` disables).
+Only one model is loaded at a time; switch profiles by changing `active`.
 
-**If the vision model is swapped and clicks start missing**, recalibrate:
-1. screenshot a page and locate a known element via the DOM (browse `eval`)
-   for its true center; 2. ask `find_click_target` for the same element;
-   3. compute `canvas = model_coord * frame / true_coord` from the
-   disagreement; 4. set `LMSTUDIO_VISION_CANVAS` to that value (or `0` if
-   the new model reports true image pixels). Verify with the smoke-test
-   page above.
+Run `local-vision-mcp calibrate` once after switching models instead of
+guessing. It uses two bundled reference images, needs no server or browser,
+and writes the result into the active profile. The MCP tool
+`calibrate_model()` with no arguments does the same.
+
+For a custom reference, use the built-in page at
+`http://localhost:8084/?calibrate=1`: read
+`JSON.parse(document.getElementById('vision-targets').textContent)`, screenshot,
+then call `calibrate_model({ image_path, viewport_width, viewport_height,
+targets })`.
+
+It writes `coordinates` only when the fit is consistent at both reference
+sizes. If the model is inconsistent, it returns an error and writes nothing —
+that model is not suitable for click grounding; use a grounding model or
+verify/retry manually. Returned coordinates are always **unverified**: click,
+then check the outcome.
 
 ## Quick reference
 
@@ -197,7 +220,8 @@ The server applies `real = model * frame / 1024` automatically
 | UI item in a closed menu | browse-click its visible control first, re-screenshot |
 | Did my click work? | browse `eval` / `wait_for` / `screenshot_diff` |
 | MCP not registered? | `local-vision-mcp describe/find` CLI subcommands |
-| Model swapped, clicks miss? | recalibrate — see the calibration section |
+| New/swapped model? | `local-vision-mcp calibrate` (or `calibrate_model()`), then verify the three targets |
+| Model swapped, clicks still miss? | use a grounding model — see the calibration section |
 
 **This server never navigates or interacts with pages.** browse MCP drives
 the browser; local-vision only interprets pixels you hand it.

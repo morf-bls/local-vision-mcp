@@ -4,18 +4,34 @@
  * Studio.
  */
 import { describe, expect, test, beforeAll, afterAll } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 const FAKE_PORT = 8925;     // fake LM Studio
 const SRV_PORT = 8926;      // server under test
+const NOCONF_PORT = 8927;   // server with no local-vision.json
 const FAKE_URL = `http://localhost:${FAKE_PORT}`;
 const BASE = `http://localhost:${SRV_PORT}`;
 const INDEX = `${import.meta.dir}/../src/index.ts`;
+const CONFIG_DIR = mkdtempSync(join(tmpdir(), "local-vision-web-"));
+const NO_CONFIG_DIR = mkdtempSync(join(tmpdir(), "local-vision-web-empty-"));
 
 let fakeServer: ReturnType<typeof Bun.serve>;
 let srvProc: ReturnType<typeof Bun.spawn>;
 let chatReply: Array<{ type: string; content: string }> = [];
 
 beforeAll(async () => {
+  writeFileSync(
+    join(CONFIG_DIR, "local-vision.json"),
+    JSON.stringify({
+      active: "fake",
+      models: {
+        fake: { base_url: FAKE_URL, model: "fake/model" },
+      },
+    }),
+  );
+
   fakeServer = Bun.serve({
     port: FAKE_PORT,
     fetch: async (req) => {
@@ -34,11 +50,10 @@ beforeAll(async () => {
   });
 
   srvProc = Bun.spawn(["bun", INDEX, "serve"], {
+    cwd: CONFIG_DIR,
     env: {
       ...process.env,
       PORT: String(SRV_PORT),
-      LMSTUDIO_BASE_URL: FAKE_URL,
-      LMSTUDIO_MODEL: "fake/model",
     },
     stdout: "pipe",
     stderr: "pipe",
@@ -58,6 +73,8 @@ beforeAll(async () => {
 afterAll(() => {
   srvProc?.kill();
   fakeServer?.stop(true);
+  rmSync(CONFIG_DIR, { recursive: true, force: true });
+  rmSync(NO_CONFIG_DIR, { recursive: true, force: true });
 });
 
 const TINY_PNG_B64 =
@@ -72,10 +89,15 @@ function rpc(body: unknown, headers: Record<string, string> = {}) {
 }
 
 describe("HTTP routes", () => {
-  test("/healthz reports ok and the model", async () => {
-    const r = (await fetch(`${BASE}/healthz`).then((x) => x.json())) as { ok: boolean; model: string };
+  test("/healthz reports ok, the model and active profile", async () => {
+    const r = (await fetch(`${BASE}/healthz`).then((x) => x.json())) as {
+      ok: boolean;
+      model: string;
+      profile?: string;
+    };
     expect(r.ok).toBe(true);
     expect(r.model).toBe("fake/model");
+    expect(r.profile).toBe("fake");
   });
 
   test("/ serves the embedded test page", async () => {
@@ -86,6 +108,8 @@ describe("HTTP routes", () => {
     expect(html).toContain("Vision Test Page");
     expect(html).toContain("burger"); // the a11y-invisible control is in the page
     expect(html).toContain("find_click_target"); // the loop steps are documented on the page
+    expect(html).toContain("__visionTargets"); // calibration ground truth helper
+    expect(html).toContain('id="vision-targets"'); // DOM-readable ground truth
   });
 
   test("unknown path is 404", async () => {
@@ -131,6 +155,7 @@ describe("MCP over HTTP", () => {
     const names = body.result?.tools?.map((t: { name: string }) => t.name);
     expect(names).toContain("describe_image");
     expect(names).toContain("find_click_target");
+    expect(names).toContain("calibrate_model");
     // every tool declares a JSON schema
     for (const t of body.result?.tools ?? []) {
       expect(t.inputSchema?.type).toBe("object");
@@ -142,7 +167,7 @@ describe("MCP over HTTP", () => {
     expect(r.status).toBe(202);
   });
 
-  test("tools/call find_click_target end-to-end: calibration through HTTP", async () => {
+  test("tools/call find_click_target end-to-end over HTTP", async () => {
     chatReply = [{ type: "message", content: '{"x":27,"y":34,"found":true,"description":"burger"}' }];
     const r = await rpc({
       jsonrpc: "2.0", id: 3, method: "tools/call",
@@ -160,8 +185,8 @@ describe("MCP over HTTP", () => {
     expect(body.result?.isError).toBe(false);
     const text = body.result?.content?.[0]?.text as string;
     const parsed = JSON.parse(text.split("\n")[0] ?? "{}");
-    expect(parsed.x).toBe(34);
-    expect(parsed.y).toBe(27);
+    expect(parsed.x).toBe(27);
+    expect(parsed.y).toBe(34);
   });
 
   test("tools/call with an invalid image is isError with a message", async () => {
@@ -191,11 +216,8 @@ describe("--stdio transport", () => {
   test("newline-delimited JSON-RPC over stdin/stdout, exits on EOF", async () => {
     chatReply = [{ type: "message", content: '{"x":512,"y":512,"found":true,"description":"c"}' }];
     const proc = Bun.spawn(["bun", INDEX, "--stdio"], {
-      env: {
-        ...process.env,
-        LMSTUDIO_BASE_URL: FAKE_URL,
-        LMSTUDIO_MODEL: "fake/model",
-      },
+      cwd: CONFIG_DIR,
+      env: { ...process.env },
       stdout: "pipe",
       stderr: "pipe",
       stdin: "pipe",
@@ -226,7 +248,52 @@ describe("--stdio transport", () => {
     expect(responses[1].result?.isError).toBe(false);
     const text = responses[1].result?.content?.[0]?.text as string;
     const parsed = JSON.parse(text.split("\n")[0] ?? "{}");
-    expect(parsed.x).toBe(512); // 512 * 1024/1024
+    expect(parsed.x).toBe(512);
     expect(parsed.y).toBe(512);
+  });
+});
+
+describe("missing settings", () => {
+  test("serve starts, /healthz is 503, tool calls explain the missing config", async () => {
+    const proc = Bun.spawn(["bun", INDEX, "serve"], {
+      cwd: NO_CONFIG_DIR,
+      env: { ...process.env, PORT: String(NOCONF_PORT) },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    try {
+      const base = `http://localhost:${NOCONF_PORT}`;
+      let healthz: Response | null = null;
+      for (let i = 0; i < 50 && !healthz; i++) {
+        try {
+          healthz = await fetch(`${base}/healthz`);
+        } catch {
+          await Bun.sleep(100);
+        }
+      }
+      expect(healthz).not.toBeNull();
+      expect(healthz?.status).toBe(503);
+      const health = (await healthz!.json()) as { ok: boolean; error: string };
+      expect(health.ok).toBe(false);
+      expect(health.error).toContain("Settings not set");
+
+      const r = await fetch(`${base}/mcp`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({
+          jsonrpc: "2.0", id: 1, method: "tools/call",
+          params: {
+            name: "find_click_target",
+            arguments: { image: TINY_PNG_B64, target: "t", viewport_width: 100, viewport_height: 100 },
+          },
+        }),
+      });
+      const body = (await r.json()) as any;
+      expect(body.result?.isError).toBe(true);
+      expect(body.result?.content?.[0]?.text).toContain("Settings not set");
+    } finally {
+      proc.kill();
+      await proc.exited;
+    }
   });
 });

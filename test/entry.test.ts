@@ -3,8 +3,19 @@
  * and serve mode honors --port.
  */
 import { describe, expect, test, afterAll } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 const INDEX = `${import.meta.dir}/../src/index.ts`;
+const CONFIG_DIR = mkdtempSync(join(tmpdir(), "local-vision-entry-"));
+writeFileSync(
+  join(CONFIG_DIR, "local-vision.json"),
+  JSON.stringify({ base_url: "http://localhost:8999", model: "fake/model" }),
+);
+afterAll(() => {
+  rmSync(CONFIG_DIR, { recursive: true, force: true });
+});
 
 interface RunResult {
   out: string;
@@ -14,7 +25,8 @@ interface RunResult {
 
 async function run(args: string[]): Promise<RunResult> {
   const proc = Bun.spawn(["bun", INDEX, ...args], {
-    env: { ...process.env, LMSTUDIO_BASE_URL: "http://localhost:8999" },
+    cwd: CONFIG_DIR,
+    env: { ...process.env },
     stdout: "pipe",
     stderr: "pipe",
   });
@@ -33,7 +45,8 @@ describe("entry-point arguments", () => {
     expect(r.out).toContain("Usage:");
     expect(r.out).toContain("serve");
     expect(r.out).toContain("--stdio");
-    expect(r.out).toContain("LMSTUDIO_VISION_CANVAS");
+    expect(r.out).toContain("calibrate");
+    expect(r.out).toContain("local-vision.json");
   });
 
   test("--help prints the same usage, exit 0", async () => {
@@ -64,7 +77,8 @@ describe("entry-point arguments", () => {
   test("serve --port N listens on N and healthz responds", async () => {
     const port = 8931;
     const proc = Bun.spawn(["bun", INDEX, "serve", "--port", String(port)], {
-      env: { ...process.env, LMSTUDIO_BASE_URL: "http://localhost:8999" },
+      cwd: CONFIG_DIR,
+      env: { ...process.env },
       stdout: "pipe",
       stderr: "pipe",
     });
