@@ -122,7 +122,7 @@ describe("cli subcommands (fake LM Studio)", () => {
     const r = await runCli(["describe", FIXTURE, "what is this?"]);
     expect(r.code).toBe(0);
     expect(r.out).toContain("tiny transparent image");
-    expect(r.out).toMatch(/lmstudio stats/);
+    expect(r.out).toMatch(/local-vision stats/);
   });
 
   test("describe with a data URL instead of a file works", async () => {

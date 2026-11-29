@@ -97,7 +97,7 @@ function withStats(text: string, stats: Record<string, unknown>): string {
   if (s.tokens_per_second != null) bits.push(`${s.tokens_per_second.toFixed(1)} tok/s`);
   if (s.time_to_first_token_seconds != null)
     bits.push(`ttft ${s.time_to_first_token_seconds.toFixed(2)}s`);
-  return bits.length ? `${text}\n\n[lmstudio stats: ${bits.join(", ")}]` : text;
+  return bits.length ? `${text}\n\n[local-vision stats: ${bits.join(", ")}]` : text;
 }
 
 /** Extract the first JSON object from a model reply, tolerating fences/prose. */

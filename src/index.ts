@@ -42,13 +42,7 @@ Routes (serve mode):
   http://localhost:8084/mcp      MCP over Streamable HTTP
 
 Settings:
-  local-vision.json         next to the binary (or the current folder when
-                            run from source). Named model profiles plus the
-                            active one:
-                            {"active": "holo",
-                             "models": {"holo": {
-                               "base_url": "http://localhost:1234",
-                               "model": "google/gemma-3-4b"}}}
+  local-vision.json
 
 Environment:
   PORT                      HTTP port (default 8084; --port overrides)`);

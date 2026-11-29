@@ -87,7 +87,7 @@ describe("vision tools against fake LM Studio", () => {
     expect(out.text).toContain("from disk");
 
     // stats are appended
-    expect(out.text).toMatch(/lmstudio stats/);
+    expect(out.text).toMatch(/local-vision stats/);
   });
 
   test("describe_image: no message output is an error, not a crash", async () => {
