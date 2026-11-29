@@ -2,7 +2,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-A Bun-only MCP server that gives any calling model **eyes**: it takes an
+A MCP server that gives any calling model **eyes**: it takes an
 image (typically a browser screenshot from the browse MCP), sends it to a
 locally loaded LM Studio vision model, and returns the answer — or click
 coordinates ready for browse MCP's `click({x, y})`.
